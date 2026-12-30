@@ -67,7 +67,7 @@ export class Broker {
 
   async open() {
     if (this.session) return;
-    await this.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'autoinfluencer-connector', version: '0.3.2' } });
+    await this.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'autoinfluencer-connector', version: '0.4.0' } });
     await this.rpc('notifications/initialized', {}, true);
   }
 
@@ -157,9 +157,54 @@ async function human(broker, kind, message) {
   await broker.tool('task_begin', { description: 'autoinfluencer: continue after the person\'s step' });
 }
 
+/**
+ * Post through the myna CLI (https://mynaposter.com) instead of a browser: its accounts are
+ * already signed in, so nothing waits for a person. myna paces each network itself; when its
+ * queue is full the post is reported `busy` and the app sends it again later.
+ */
+export function runMyna(args, { env = process.env, input } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(env.MYNA_BIN || 'myna', args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => child.kill(), 5 * 60_000);
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (e) => (clearTimeout(timer), reject(new Error(e.code === 'ENOENT' ? 'myna is not installed on this computer (https://mynaposter.com)' : e.message))));
+    child.on('close', (code) => (clearTimeout(timer), resolve({ code, out, err })));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input ?? '');
+  });
+}
+
+/** Networks with an account myna can post to now. */
+export async function mynaNetworks(opts) {
+  const { out } = await runMyna(['accounts'], opts);
+  return [...new Set([...out.matchAll(/^([a-z0-9]+):.*\sactive\s*$/gm)].map((m) => m[1]))];
+}
+
+export async function publishMyna(p, opts = {}) {
+  if (!/^[a-z]+$/.test(p.platform ?? '')) return { ok: false, error: 'bad network name' };
+  const text = p.link && !String(p.text).includes(p.link) ? `${p.text}\n\n${p.link}` : String(p.text);
+  const { code, out, err } = await runMyna(['post', p.platform, '--json'], { ...opts, input: text });
+  let r;
+  try {
+    r = JSON.parse(out.slice(out.indexOf('{')));
+  } catch {
+    return { ok: false, error: `myna exited ${code}: ${(err.trim() || out.trim()).slice(0, 300)}` };
+  }
+  const sent = (r.results ?? []).filter((x) => x.ok);
+  if (sent.length || r.queued?.length) return { ok: true, result: { url: sent[0]?.url ?? null, platform: p.platform, by: 'myna', ...(sent.length ? {} : { queued_for: r.queued[0].at }) } };
+  const failed = (r.results ?? [])[0];
+  if (failed) return { ok: false, error: `myna: ${failed.error ?? 'the network refused the post'}` };
+  if (r.skipped?.some((x) => x.full)) return { ok: false, busy: true, error: `the myna queue for ${p.platform} is full` };
+  return { ok: false, error: `myna skipped it: ${r.skipped?.[0]?.reason ?? 'no account took the post'}` };
+}
+
 /** Run one job on this desktop. Returns { ok, result?, error?, frames? }. */
-export async function runJob(job, { broker, env = process.env, log = () => {} }) {
+export async function runJob(job, { broker, via, env = process.env, log = () => {} }) {
   const p = job.payload ?? {};
+  if (via === 'myna') return job.type === 'publish' ? publishMyna(p, { env }) : { ok: false, error: 'this computer posts through myna and has no browser for this job' };
   if (job.type === 'publish') return publish(p, { broker, env, log });
   if (job.type === 'capture') return capture(p, { broker, log });
   if (job.type === 'open') {
@@ -261,19 +306,20 @@ function driveWithClaude(p, url) {
  * Keep this computer connected as a desktop environment until `signal` aborts.
  * `onEvent({ type, ... })` reports connected / job / result / error.
  */
-export async function connect({ url = process.env.AUTOINFLUENCER_URL || DEFAULT_URL, token = process.env.AUTOINFLUENCER_DESKTOP_TOKEN, brokerUrl = process.env.W3BS_DESKTOP_MCP || BROKER_URL, env = process.env, fetch: f = globalThis.fetch, onEvent = () => {}, signal } = {}) {
+export async function connect({ url = process.env.AUTOINFLUENCER_URL || DEFAULT_URL, token = process.env.AUTOINFLUENCER_DESKTOP_TOKEN, brokerUrl = process.env.W3BS_DESKTOP_MCP || BROKER_URL, env = process.env, via = env.AUTOINFLUENCER_VIA, fetch: f = globalThis.fetch, onEvent = () => {}, signal } = {}) {
   if (!token?.startsWith('dk_')) throw new Error('a desktop token (dk_…) is needed: make one with desktop_add in the app, CLI or your assistant');
   url = url.replace(/\/$/, '');
-  const bt = await brokerToken(env);
+  if (via && !['myna', 'browser'].includes(via)) throw new Error('--via is browser or myna');
+  const bt = via === 'myna' ? null : await brokerToken(env);
   const broker = bt ? new Broker({ url: brokerUrl, token: bt, fetch: f }) : null;
-  let info = await describe(broker);
+  let info = await describe(broker, via, env);
   let backoff = 2000;
   let first = true;
   let lastInfo = Date.now();
   while (!signal?.aborted) {
     try {
       if (Date.now() - lastInfo > 5 * 60_000) {
-        info = await describe(broker);
+        info = await describe(broker, via, env);
         lastInfo = Date.now();
       }
       const r = await f(`${url}/api/v1/desktop/poll`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ info, wait_ms: 9000 }), signal: AbortSignal.any([AbortSignal.timeout(20_000), ...(signal ? [signal] : [])]) });
@@ -288,13 +334,13 @@ export async function connect({ url = process.env.AUTOINFLUENCER_URL || DEFAULT_
       if (!j.job) continue;
       onEvent({ type: 'job', job: j.job });
       let out;
-      if (!broker) out = { ok: false, error: `the W3BS desktop layer is not set up on this computer: ${SETUP.join(' && ')}` };
+      if (!broker && via !== 'myna') out = { ok: false, error: `the W3BS desktop layer is not set up on this computer: ${SETUP.join(' && ')}` };
       else {
         try {
-          out = await runJob(j.job, { broker, env, log: (m) => onEvent({ type: 'log', message: m }) });
+          out = await runJob(j.job, { broker, via, env, log: (m) => onEvent({ type: 'log', message: m }) });
         } catch (e) {
           out = { ok: false, error: e.message };
-          broker.session = null; // a fresh MCP session next time
+          if (broker) broker.session = null; // a fresh MCP session next time
         }
       }
       await f(`${url}/api/v1/desktop/result`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ id: j.job.id, ...out }) });
@@ -309,7 +355,12 @@ export async function connect({ url = process.env.AUTOINFLUENCER_URL || DEFAULT_
   }
 }
 
-async function describe(broker) {
+async function describe(broker, via, env) {
+  if (via === 'myna') {
+    const networks = await mynaNetworks({ env });
+    if (!networks.length) throw new Error('myna has no active accounts here: myna login <network>');
+    return { hostname: hostname(), platform: `${platform()}-${arch()}`, node: process.version, via, networks };
+  }
   const s = broker ? await broker.status() : { broker: false, error: 'no agent token (w3bs desktop agents add autoinfluencer)' };
   return { hostname: hostname(), platform: `${platform()}-${arch()}`, node: process.version, broker: s.broker, browser: !!s.browser, enabled: s.enabled ?? null, note: s.error ?? null };
 }

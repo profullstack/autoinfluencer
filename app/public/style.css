@@ -71,7 +71,7 @@ footer { max-width: 1180px; margin: 2rem auto 0; padding: 1rem; color: var(--mut
 .workspace { display: grid; gap: 1rem; grid-template-columns: 1fr; }
 @media (min-width: 900px) { .workspace { grid-template-columns: 200px 1fr; align-items: start; } }
 .side { display: flex; flex-wrap: wrap; gap: .25rem; }
-@media (min-width: 900px) { .side { flex-direction: column; position: sticky; top: 4.5rem; } }
+@media (min-width: 900px) { .side { flex-direction: column; align-items: stretch; position: sticky; top: 4.5rem; } }
 .side button { font: inherit; text-align: left; background: none; border: 1px solid transparent; color: var(--muted); padding: .45rem .7rem; border-radius: 10px; cursor: pointer; }
 .side button:hover { color: var(--fg); border-color: var(--line); }
 .side button[aria-current] { color: var(--fg); background: var(--card); border-color: var(--line); font-weight: 600; }
@@ -163,3 +163,20 @@ table.cmp { border-collapse: collapse; width: 100%; font-size: .95rem; }
 @media (prefers-reduced-motion: reduce) { .waiting .dot { animation: none; } }
 details.how summary { cursor: pointer; font-weight: 650; }
 details.how ul { padding-left: 1.1rem; display: grid; gap: .4rem; }
+/* ---- autopilot ---- */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.auto h2 { font-size: 1.5rem; margin-bottom: .25rem; }
+.auto textarea { font: .92rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; min-height: 12rem; white-space: pre; overflow-x: auto; }
+.auto-opts { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin-top: .9rem; }
+.auto-opts fieldset, .auto-opts label { margin: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.chip:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+.auto-sum { margin: .9rem 0; }
+.btn.big { font-size: 1.1rem; padding: .8rem 1.6rem; }
+@media (max-width: 600px) { .btn.big { width: 100%; } }
+#auto-bar { width: 100%; height: .7rem; accent-color: var(--accent); }
+#auto-list summary { cursor: pointer; }
+#auto-list .item > div { min-width: 0; flex: 1; }
+#auto-list pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: .92rem; margin: .3rem 0 .6rem; padding-left: .7rem; border-left: 2px solid var(--line); }
+.more summary { cursor: pointer; color: var(--muted); padding: .45rem .7rem; }
+.more button { display: block; width: 100%; }

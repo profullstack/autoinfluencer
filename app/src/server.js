@@ -41,7 +41,7 @@ export function isPaid(tool, args = {}) {
   return true;
 }
 
-export async function createApp({ env = process.env, db = openDb(env.DB_PATH || '/data/autoinfluencer.db'), ai, fetch: f = globalThis.fetch } = {}) {
+export async function createApp({ env = process.env, db = openDb(env.DB_PATH || '/data/autoinfluencer.db'), ai, fetch: f = globalThis.fetch, check } = {}) {
   const publicUrl = (env.PUBLIC_URL || 'https://influencer.marketing.pit.world').replace(/\/$/, '');
   const oauth = createOAuth({ db, publicUrl, log: () => {} });
   const coinpay = createCoinpay({ env, db, publicUrl, fetch: f });
@@ -91,7 +91,7 @@ export async function createApp({ env = process.env, db = openDb(env.DB_PATH || 
     throw new HttpError(400, ctx?.account ? 'save a persona first (persona_save, or the web app)' : 'pass a persona object, or sign in and save one');
   };
   const base = createTools({ local: false, ai, resolvePersona, blockPrivate: true, env });
-  const platform = createPlatform({ db, ai, publicUrl, env, fetch: f });
+  const platform = createPlatform({ db, ai, publicUrl, env, fetch: f, check });
   const sites = createSites({ db, platform, publicUrl, env, fetch: f });
   const payer = (ctx) => (ctx.account ? db.ownerOf(ctx.account.id) : null);
 

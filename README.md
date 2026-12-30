@@ -35,6 +35,22 @@ Sites, forms, bookings, newsletter, shop orders, scheduling and publishing cost 
 1,000 for $10, 2,750 for $25, 6,000 for $50, 13,000 for $100. Everything is paid in crypto through
 CoinPay, or per call with x402.
 
+### Autopilot: paste links, done
+
+Paste any number of links (up to 2,000) on the first screen and press **Start**. Each page is read, a post is
+written for every network, and the posts go out at the pace you pick. There is nothing to approve or copy:
+pages that do not load and posts a network refuses are tried again, the schedule waits while your computer is
+offline, and without credits a link is posted with the page's own title and description.
+
+```sh
+autoinfluencer login
+autoinfluencer autopilot links.txt --yes --per-day 10   # start
+autoinfluencer autopilot                                # how far it is; also: pause, resume, stop, retry
+```
+
+The computer that publishes is connected once. With [myna](https://mynaposter.com) signed in to your networks
+no browser is needed: `autoinfluencer desktop connect --via myna --token dk_...`.
+
 ### Every feature on every surface
 
 Every feature is a tool, so each one is an **MCP** tool, a **REST** call (`POST /api/<tool>`, OpenAPI at
@@ -47,6 +63,7 @@ Every feature is a tool, so each one is an **MCP** tool, a **REST** call (`POST 
 | Blog and newsletter | `blog_write` `blog_save` `blog_translate` `blog_list` `newsletter_write` | `autoinfluencer call blog_write topic="…" publish=true` |
 | Forms, inbox, bookings | `form_save` `inbox` `subscribers` `booking_list` `booking_update` | `autoinfluencer call inbox` |
 | Shop | `product_save` `product_list` `order_list` `order_update` | `autoinfluencer call product_save name=Mug price=12` |
+| Autopilot | `autopilot_start` `autopilot_status` `autopilot_control` | `autoinfluencer autopilot links.txt --yes` |
 | Social | `social_schedule` `social_list` `social_cancel` `social_publish_now` | `autoinfluencer call social_list` |
 | Ads and reels | `ad_create` `ad_list` `preview_ads` `reel_create` `reel_status` | `autoinfluencer call ad_create count=3` |
 | Desktop environments | `desktop_add` `desktop_list` `desktop_jobs` `desktop_open` `app_capture` | `autoinfluencer desktop connect --token dk_…` |

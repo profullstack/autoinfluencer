@@ -8,6 +8,7 @@ import { callRemote, readAuth, DEFAULT_URL } from './remote.js';
  */
 
 const GROUPS = [
+  ['Autopilot', /^autopilot_.*$/],
   ['Write posts', /^(ideas|draft|repurpose|reply|calendar|lint|platforms|persona_.*|job_status)$/],
   ['Sites', /^(site_.*|brand_.*)$/],
   ['Blog & newsletter', /^(blog_.*|newsletter_.*)$/],

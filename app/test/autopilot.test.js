@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { graphemes, getPlatform } from '@profullstack/autoinfluencer';
 import { openDb } from '../src/db.js';
 import { createPlatform } from '../src/platform.js';
-import { compose, parseLinks, plainPost, readPage } from '../src/autopilot.js';
+import { cleanBody, compose, notOpenYet, parseLinks, plainPost, readPage } from '../src/autopilot.js';
 import { mynaNetworks, publishMyna } from '../../src/desktop-connector.js';
 
 const HOUR = 3_600_000;
@@ -133,8 +133,8 @@ test('242 pasted links go out on every network with nobody touching anything', a
     const done = (await r.call('autopilot_status')).autopilot;
     assert.equal(done.status, 'done');
     const dead = urls.filter((_, n) => n % 50 === 7).length;
-    assert.deepEqual(done.links, { total: 242, posted: 242 - dead, waiting: 0, failed: dead });
-    assert.deepEqual(done.posts, { published: (242 - dead) * 3, scheduled: 0, failed: 0 });
+    assert.deepEqual(done.links, { total: 242, posted: 242 - dead, waiting: 0, failed: dead, skipped: 0 });
+    assert.deepEqual(done.posts, { published: (242 - dead) * 3, sending: 0, scheduled: 0, failed: 0 });
     assert.equal(new Set(r.posted.map((p) => `${p.platform} ${p.link}`)).size, r.posted.length, 'nothing went out twice');
     for (const p of r.posted) {
       assert.ok(p.text.endsWith(`\n\n${p.link}`));
@@ -222,4 +222,46 @@ process.exit(mode === 'sent' || mode === 'queued' ? 0 : 1);
   assert.deepEqual(await publishMyna(post, env('full')), { ok: false, busy: true, error: 'the myna queue for bluesky is full' });
   assert.match((await publishMyna(post, env('fail'))).error, /bad token/);
   assert.equal((await publishMyna({ platform: '--now', text: 'x' }, env('sent'))).ok, false);
+});
+
+test('own sites are always named as such, pages not open yet are skipped, rewrite replaces what is waiting', async () => {
+  clock();
+  try {
+    assert.equal(notOpenYet({ title: 'x', description: 'Idea audits. Join the waitlist.' }), true);
+    assert.equal(notOpenYet({ title: 'sans.sh: Coming Soon' }), true);
+    assert.equal(notOpenYet({ title: 'sh1pt', description: 'Ship anywhere.', text: `Install now. ${'word '.repeat(200)} Join the waitlist for lifetime pricing` }), false);
+    assert.equal(cleanBody('A board for agents. Sign up for the waitlist at https://a.example/'), 'A board for agents.');
+    assert.equal(cleanBody('It turns logs into charts.\n\nMore here: https://a.example/'), 'It turns logs into charts.');
+
+    let say = 'I came across a tool that sorts your invoices for you.';
+    const ai = { generateObject: async (req) => ({ object: req.schema({ posts: ['bluesky', 'linkedin'].map((platform) => ({ platform, text: say })) }) }) };
+    const r = rig({
+      ai, credits: 400,
+      page: async (url) => new Response(`<title>${url.endsWith('2') ? 'Two: Coming Soon' : 'Invoices'}</title><meta name="description" content="Sorts invoices.">`, { headers: { 'content-type': 'text/html' } }),
+    });
+    await r.connect();
+    await r.call('autopilot_start', { urls: 'https://a.example/1 https://a.example/2 https://a.example/3', networks: ['bluesky', 'linkedin'], per_day: 24, confirm: true });
+    await r.platform.autopilot.work();
+    await r.call('autopilot_control', { action: 'pause' });
+    let a = (await r.call('autopilot_status')).autopilot;
+    assert.equal(a.links.skipped, 1);
+    for (const p of a.items.flatMap((l) => l.posts)) assert.doesNotMatch(p.text, /came across/);
+
+    say = 'We sort your invoices so you do not have to.';
+    await r.call('autopilot_control', { action: 'rewrite', mine: true });
+    assert.equal((await r.call('autopilot_status')).autopilot.posts.scheduled, 0);
+    await r.pass(3 * HOUR);
+    await r.call('autopilot_control', { action: 'resume' });
+    const soon = new Date(Date.now() + 5 * HOUR).toISOString();
+    await r.pass(3 * HOUR, { answer: () => ({ ok: true, result: { by: 'myna', queued_for: soon } }) });
+    assert.equal(r.posted.length, 4);
+    for (const p of r.posted) assert.match(p.text, /^We sort your invoices .*\n\nMy site: https:\/\/a\.example\/[13]$/s);
+    a = (await r.call('autopilot_status')).autopilot;
+    assert.deepEqual([a.links.posted, a.posts.published, a.posts.sending], [0, 0, 4]);
+    await r.pass(3 * HOUR);
+    a = (await r.call('autopilot_status')).autopilot;
+    assert.deepEqual([a.links.posted, a.posts.published, a.posts.sending], [2, 4, 0]);
+  } finally {
+    mock.timers.reset();
+  }
 });

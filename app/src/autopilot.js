@@ -53,6 +53,7 @@ create table if not exists campaign_posts (
 );
 create index if not exists campaign_posts_c on campaign_posts(campaign_id);
 create index if not exists campaign_posts_l on campaign_posts(link_id);
+create index if not exists desktop_jobs_social on desktop_jobs(social_id);
 `;
 
 // ---------------------------------------------------------------- the pasted list
@@ -153,19 +154,38 @@ const cut = (s, max) => {
   return `${head.replace(/\s+\S*$/, '') || head}…`.replace(/[\s,;:.–-]+…$/, '…');
 };
 
+/** A page that only takes sign-ups for something that does not exist yet: nothing to share. */
+export function notOpenYet({ title = '', description = '', text = '' }) {
+  return /\b(coming soon|waitlist|not open yet)\b/i.test(title) || /\b(join|sign) (up for )?the waitlist\b|^\s*coming soon\b|\bnot open yet\b/i.test(description) || /\b(is|are) not open yet\b|^.{0,120}\bcoming soon\b|\bsign the waitlist\b|\bbe first\b.{0,100}\bwaitlist\b/i.test(text.slice(0, 600));
+}
+
+// Posts must not pass a page off as a stranger's find, or claim to have used it.
+const PRETENDS = /\b(?:I|we)(?:['’]ve| have)?\s+(?:just\s+|recently\s+)?(?:found|came across|come across|discovered|stumbled|tried|tested|used|use|been using|love)\b/i;
+
+/** What the model wrote, without URLs and without the half sentence a removed URL leaves behind. */
+export function cleanBody(text) {
+  return String(text)
+    .replace(/\bhttps?:\/\/\S+/gi, '')
+    .replace(/\[link\]/gi, '')
+    .replace(/[ \t]+$/gm, '')
+    .trim()
+    .replace(/(^|[.!?:\n])[^.!?:\n]*\b(?:at|via|on|to|from|visit|see|here|link)\s*:?$/i, (_, end) => (end === ':' ? '.' : end))
+    .trim();
+}
+
 /** Body, then disclosure, then the link, always inside the network's limit and with the link whole. */
-export function compose(platform, body, url, disclosure = '') {
-  const tail = `${disclosure ? ` ${disclosure}` : ''}\n\n${url}`;
+export function compose(platform, body, url, disclosure = '', mine = false) {
+  const tail = `${disclosure ? ` ${disclosure}` : ''}\n\n${mine ? 'My site: ' : ''}${url}`;
   const room = getPlatform(platform).limit - graphemes(tail);
   const clean = cut(String(body ?? '').trim(), Math.max(0, room));
-  return clean ? clean + tail : url;
+  return clean ? clean + tail : tail.trim();
 }
 
 /** The post that needs no model: what the page says about itself. */
-export function plainPost(platform, page, url) {
+export function plainPost(platform, page, url, mine = false) {
   const title = page.title || new URL(url).hostname.replace(/^www\./, '');
   const d = page.description && !page.description.toLowerCase().startsWith(title.toLowerCase()) ? `\n\n${page.description}` : '';
-  return compose(platform, title + d, url);
+  return compose(platform, title + d, url, '', mine);
 }
 
 const NEUTRAL = {
@@ -178,6 +198,7 @@ const NEUTRAL = {
 export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = globalThis.fetch, check }) {
   const { raw } = db;
   raw.exec(SCHEMA);
+  if (!raw.prepare('pragma table_info(campaigns)').all().some((c) => c.name === 'mine')) raw.exec('alter table campaigns add column mine integer not null default 0');
   const all = (sql, ...a) => raw.prepare(sql).all(...a);
   const get = (sql, ...a) => raw.prepare(sql).get(...a);
   const run = (sql, ...a) => raw.prepare(sql).run(...a);
@@ -238,7 +259,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
 
   // -------------------------------------------------------------- writing
   async function write(c, link, page, platforms) {
-    const texts = Object.fromEntries(platforms.map((p) => [p, plainPost(p, page, link.url)]));
+    const texts = Object.fromEntries(platforms.map((p) => [p, plainPost(p, page, link.url, !!c.mine)]));
     if (!ai || !(page.description || page.text)) return texts;
     const ref = `autopilot:${link.id}:${newId(4)}`;
     const kind = db.spend(c.account_id, ref, COSTS.generation, { free: true, reason: 'autopilot' });
@@ -249,7 +270,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
       const saved = db.persona(c.account_id);
       const persona = normalizePersona(saved ?? { ...NEUTRAL, name: db.accountById(c.account_id)?.name || 'the account owner' });
       const prompt = draftPrompt(persona, {
-        topic: `Share this page. Say what it is and who it helps, using only what the source says. Do not claim to have made it or used it unless the source material or the persona says so. Do not write any URL: the link is added for you.`,
+        topic: `Share this page. Say what it is and who it helps, using only what the source says. ${c.mine ? 'It is the author\'s own site: write as its maker ("we", "our"), never as someone who found it.' : 'Write about the page itself, not about yourself: no "I" or "we".'} Never say you found, tried or use it. Do not write any URL and do not end with "at" or "here": the link is added for you.`,
         source: [page.title, page.description, page.text].filter(Boolean).join('\n\n').slice(0, 4000),
         platforms,
       });
@@ -270,9 +291,9 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
         const platform = String(x?.platform ?? '').toLowerCase().trim();
         if (!platforms.includes(platform) || typeof x.text !== 'string') continue;
         // The model never decides the link: drop any it wrote, add ours.
-        const body = x.text.replace(/\bhttps?:\/\/\S+/gi, '').replace(/\[link\]/gi, '').replace(/[ \t]+$/gm, '').trim();
-        if (graphemes(body) < 20) continue;
-        const text = compose(platform, body, link.url, disclosure);
+        const body = cleanBody(x.text);
+        if (graphemes(body) < 20 || PRETENDS.test(body)) continue;
+        const text = compose(platform, body, link.url, disclosure, !!c.mine);
         if (!lintPost({ platform, text }, persona).ok) continue;
         texts[platform] = text;
         used++;
@@ -295,6 +316,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
       run('update campaign_links set status = ?, tries = ?, next_try = ?, error = ? where id = ?', dead ? 'failed' : 'waiting', tries, now() + tries * 10 * 60_000, String(why).slice(0, 300), link.id);
       return;
     }
+    if (notOpenYet(page)) return run("update campaign_links set status = 'skipped', title = ?, error = 'not open yet, so not posted' where id = ?", page.title || null, link.id);
     const platforms = J(c.platforms);
     const texts = await write(c, link, page, platforms);
     const cur = campaign(c.id);
@@ -351,17 +373,19 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
   }
 
   // -------------------------------------------------------------- what people see
+  /** SQL for "handed to myna, which sends it later": the time it goes out, or null. */
+  const LATER = "(select max(json_extract(j.result, '$.queued_for')) from desktop_jobs j where j.social_id = s.id and j.status = 'done')";
+  const iso = (t) => (t ? new Date(t).toISOString() : null);
   function view(c, { items = 100 } = {}) {
     const n = Object.fromEntries(all('select status, count(*) as n from campaign_links where campaign_id = ? group by status', c.id).map((r) => [r.status, r.n]));
-    const posts = Object.fromEntries(all('select s.status, count(*) as n from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ? group by s.status', c.id).map((r) => [r.status, r.n]));
+    const posts = Object.fromEntries(all(`select case when s.status = 'published' and ${LATER} > ? then 'sending' else s.status end as status, count(*) as n from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ? group by 1`, iso(now()), c.id).map((r) => [r.status, r.n]));
     const total = Object.values(n).reduce((a, b) => a + b, 0);
-    const linksPosted = get("select count(distinct p.link_id) as n from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ? and s.status = 'published'", c.id).n;
+    const linksPosted = get(`select count(distinct p.link_id) as n from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ? and s.status = 'published' and coalesce(${LATER}, '') <= ?`, c.id, iso(now())).n;
     const waiting = (n.waiting ?? 0) + (n.writing ?? 0);
     const last = get("select max(s.at) as at from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ? and s.status in ('scheduled', 'queued')", c.id).at;
     const next = get("select min(s.at) as at from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ? and s.status in ('scheduled', 'queued')", c.id).at;
     const ends = waiting ? c.next_at + (waiting - 1) * (DAY / c.per_day) : last;
     const online = computers(c.account_id).length > 0;
-    const iso = (t) => (t ? new Date(t).toISOString() : null);
     const links = items
       ? // Next to go out first, then what failed, what was sent (newest first), and the rest of the list.
         all(`select id, url, title, status, error from (select l.*, case when l.status = 'writing' then 0 when l.status = 'failed' then 2 when l.status != 'written' then 4
@@ -369,13 +393,13 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
             from campaign_links l where l.campaign_id = ?) order by grp, case grp when 3 then -pos else pos end limit ?`, c.id, items)
       : [];
     const by = new Map(links.map((l) => [l.id, []]));
-    for (const p of links.length ? all('select p.link_id, s.platform, s.status, s.at, s.text, s.result_url, s.error from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ?', c.id) : []) {
-      by.get(p.link_id)?.push({ platform: p.platform, status: p.status, at: iso(p.at), text: p.text, url: p.result_url ?? undefined, error: p.error ?? undefined });
+    for (const p of links.length ? all(`select p.link_id, s.platform, s.status, s.at, s.text, s.result_url, s.error, ${LATER} as later from campaign_posts p join social s on s.id = p.social_id where p.campaign_id = ?`, c.id) : []) {
+      by.get(p.link_id)?.push({ platform: p.platform, ...(p.status === 'published' && p.later > iso(now()) ? { status: 'sending', at: p.later } : { status: p.status, at: p.later ?? iso(p.at) }), text: p.text, url: p.result_url ?? undefined, error: p.error ?? undefined });
     }
     return {
-      id: c.id, status: c.status, networks: J(c.platforms), per_day: c.per_day,
-      links: { total, posted: linksPosted, waiting, failed: n.failed ?? 0 },
-      posts: { published: posts.published ?? 0, scheduled: (posts.scheduled ?? 0) + (posts.queued ?? 0), failed: posts.failed ?? 0 },
+      id: c.id, status: c.status, networks: J(c.platforms), per_day: c.per_day, mine: !!c.mine,
+      links: { total, posted: linksPosted, waiting, failed: n.failed ?? 0, skipped: n.skipped ?? 0 },
+      posts: { published: posts.published ?? 0, sending: posts.sending ?? 0, scheduled: (posts.scheduled ?? 0) + (posts.queued ?? 0), failed: posts.failed ?? 0 },
       computer_online: online,
       ...(c.status === 'running' && !online ? { waiting_for: 'a connected computer: posts start by themselves when one is online, and nothing is lost meanwhile' } : {}),
       next_post_at: c.status === 'running' ? iso(next) : null,
@@ -384,14 +408,14 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
       items: links.map(({ id, ...l }) => ({ ...l, title: l.title ?? undefined, error: l.error ?? undefined, posts: by.get(id) })),
     };
   }
-  const mine = (ctx, id) => {
+  const theirs = (ctx, id) => {
     const o = owner(ctx);
     const c = id ? campaign(id) : get('select * from campaigns where account_id = ? order by created_at desc, rowid desc limit 1', o.id);
     if (!c || c.account_id !== o.id) throw new HttpError(404, id ? 'no such autopilot run' : 'nothing is running yet: start one with autopilot_start');
     return c;
   };
 
-  function start(ctx, { urls, networks, per_day = 10, repeat = false }) {
+  function start(ctx, { urls, networks, per_day = 10, repeat = false, mine = false }) {
     const o = owner(ctx);
     const found = parseLinks(urls);
     if (!found.length) throw new HttpError(400, 'no links found in that list');
@@ -406,7 +430,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
     if (cannot.length) throw new HttpError(400, `your computer is not signed in to ${cannot.join(', ')}; it can post to ${can.join(', ') || 'nothing yet'}`);
     const id = `ap_${newId(8)}`;
     db.tx(() => {
-      run("insert into campaigns (id, account_id, status, platforms, per_day, next_at, created_at) values (?, ?, 'running', ?, ?, ?, ?)", id, o.id, JSON.stringify(wanted), per_day, now() + 2 * 60_000, now());
+      run("insert into campaigns (id, account_id, status, platforms, per_day, next_at, created_at, mine) values (?, ?, 'running', ?, ?, ?, ?, ?)", id, o.id, JSON.stringify(wanted), per_day, now() + 2 * 60_000, now(), mine ? 1 : 0);
       const add = raw.prepare('insert into campaign_links (id, campaign_id, account_id, pos, url) values (?, ?, ?, ?, ?)');
       fresh.forEach((u, i) => add.run(`al_${newId(8)}`, id, o.id, i, u));
     });
@@ -414,8 +438,8 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
     return { autopilot: view(campaign(id), { items: 0 }), added: fresh.length, already_sent: known.length };
   }
 
-  function control(ctx, { id, action }) {
-    const c = mine(ctx, id);
+  function control(ctx, { id, action, mine: own }) {
+    const c = theirs(ctx, id);
     if (action === 'pause') {
       if (c.status !== 'running') throw new HttpError(409, `it is ${c.status}`);
       hold(c);
@@ -430,6 +454,22 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
         run("update campaigns set status = 'stopped', held_since = null where id = ?", c.id);
         run("update campaign_links set status = 'skipped' where campaign_id = ? and status = 'waiting'", c.id);
         run("update social set status = 'draft' where status = 'scheduled' and id in (select social_id from campaign_posts where campaign_id = ?)", c.id);
+      });
+    } else if (action === 'rewrite') {
+      // Every link with nothing handed over yet is written again, in the same slots.
+      if (!['running', 'paused'].includes(c.status)) throw new HttpError(409, `it is ${c.status}`);
+      if (working.has(c.id)) throw new HttpError(409, 'a post is being written right now: pause, then try again in a minute');
+      const again = all("select l.id from campaign_links l where l.campaign_id = ? and l.status = 'written' and not exists (select 1 from campaign_posts p join social s on s.id = p.social_id where p.link_id = l.id and s.status != 'scheduled')", c.id);
+      db.tx(() => {
+        if (own !== undefined) run('update campaigns set mine = ? where id = ?', own ? 1 : 0, c.id);
+        let first = c.next_at;
+        for (const { id: lid } of again) {
+          first = Math.min(first, get('select min(s.at) as at from social s join campaign_posts p on p.social_id = s.id where p.link_id = ?', lid).at);
+          run('delete from social where id in (select social_id from campaign_posts where link_id = ?)', lid);
+          run('delete from campaign_posts where link_id = ?', lid);
+          run("update campaign_links set status = 'waiting', tries = 0, next_try = 0 where id = ?", lid);
+        }
+        run('update campaigns set next_at = ? where id = ?', first, c.id);
       });
     } else {
       // retry: links that never loaded, and posts that ran out of tries
@@ -453,7 +493,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
     const can = reachable(o.id);
     const none = !id && !get('select 1 from campaigns where account_id = ?', o.id);
     return {
-      autopilot: none ? null : view(mine(ctx, id), { items: limit ?? 100 }),
+      autopilot: none ? null : view(theirs(ctx, id), { items: limit ?? 100 }),
       runs: all('select * from campaigns where account_id = ? order by created_at desc, rowid desc limit 20', o.id).map((c) => view(c, { items: 0 })),
       computer: { added: db.desktops(o.id).length > 0, online: computers(o.id).length > 0, networks: can },
     };

@@ -201,16 +201,18 @@ async function loadAuto() {
   const a = r.autopilot;
   $('#auto-run').hidden = !a;
   if (!a) return;
-  const { total, posted, waiting, failed } = a.links;
+  const { total, posted, failed, skipped } = a.links;
   $('#auto-title').textContent = `${{ running: 'Running', paused: 'Paused', stopped: 'Stopped', done: 'Finished' }[a.status]}: ${posted} of ${plural(total, 'link')} posted`;
   $('#auto-bar').max = total;
-  $('#auto-bar').value = posted;
+  $('#auto-bar').value = posted + skipped;
   const day = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   $('#auto-line').textContent = [
     a.networks.map((n) => LINK_NETS[n]).join(', '),
     `${a.per_day} links a day`,
     a.computer_online && a.next_post_at && `next post ${Date.parse(a.next_post_at) <= Date.now() ? 'now' : day(a.next_post_at)}`,
     a.computer_online && a.finishes_at && `done about ${day(a.finishes_at).split(',').slice(0, 1)}`,
+    a.posts.sending && `${plural(a.posts.sending, 'post')} in the myna queue`,
+    skipped && a.status !== 'stopped' && `${plural(skipped, 'link')} skipped: not open yet`,
     failed && `${plural(failed, 'page')} could not be read`,
     a.posts.failed && `${plural(a.posts.failed, 'post')} failed`,
   ].filter(Boolean).join(' · ');
@@ -225,12 +227,12 @@ async function loadAuto() {
     };
   }
   const open = new Set($$('#auto-list details[open]').map((d) => d.dataset.url));
-  const state = { scheduled: 'scheduled', queued: 'sending', published: 'posted', failed: 'failed', draft: 'not sent' };
+  const state = { scheduled: 'scheduled', queued: 'sending', sending: 'goes out', published: 'posted', failed: 'failed', draft: 'not sent' };
   $('#auto-list').innerHTML = a.items
     .map((l) => {
       const label = `<b>${esc(l.title || l.url)}</b>`;
-      if (!l.posts.length) return row(`${label} <small${l.status === 'failed' ? ' class="bad"' : ''}>${esc({ waiting: l.error ? `trying again: ${l.error}` : 'waiting', writing: 'writing…', failed: l.error, skipped: 'not sent' }[l.status] ?? l.status)}</small>`);
-      return row(`<details data-url="${esc(l.url)}" ${open.has(l.url) ? 'open' : ''}><summary>${label}<br><small>${l.posts.map((p) => `${LINK_NETS[p.platform]} ${state[p.status] ?? p.status}${p.status === 'scheduled' ? ` ${day(p.at)}` : ''}`).join(' · ')}</small></summary>${l.posts.map((p) => `<p class="small"><b>${LINK_NETS[p.platform]}</b>${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">view</a>` : ''}${p.error && p.status === 'failed' ? ` · <span class="bad">${esc(p.error)}</span>` : ''}</p><pre>${esc(p.text)}</pre>`).join('')}</details>`);
+      if (!l.posts.length) return row(`${label} <small${l.status === 'failed' ? ' class="bad"' : ''}>${esc({ waiting: l.error ? `trying again: ${l.error}` : 'waiting', writing: 'writing…', failed: l.error, skipped: l.error || 'not sent' }[l.status] ?? l.status)}</small>`);
+      return row(`<details data-url="${esc(l.url)}" ${open.has(l.url) ? 'open' : ''}><summary>${label}<br><small>${l.posts.map((p) => `${LINK_NETS[p.platform]} ${state[p.status] ?? p.status}${['scheduled', 'sending'].includes(p.status) ? ` ${day(p.at)}` : ''}`).join(' · ')}</small></summary>${l.posts.map((p) => `<p class="small"><b>${LINK_NETS[p.platform]}</b>${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">view</a>` : ''}${p.error && p.status === 'failed' ? ` · <span class="bad">${esc(p.error)}</span>` : ''}</p><pre>${esc(p.text)}</pre>`).join('')}</details>`);
     })
     .join('') + (total > a.items.length ? `<p class="small">and ${plural(total - a.items.length, 'more link')}</p>` : '');
 }
@@ -239,7 +241,7 @@ $('#auto-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   $('#auto-go').disabled = true;
-  const r = await act('auto-status', () => call('autopilot_start', { urls: f.urls.value, networks: autoPicked(), per_day: Number(f.per_day.value), confirm: true }), 'Starting…');
+  const r = await act('auto-status', () => call('autopilot_start', { urls: f.urls.value, networks: autoPicked(), per_day: Number(f.per_day.value), mine: f.mine.checked, confirm: true }), 'Starting…');
   if (r) {
     f.urls.value = '';
     say('auto-status', `Started with ${plural(r.added, 'link')}.${r.already_sent ? ` ${plural(r.already_sent, 'link')} skipped: already sent before.` : ''} You can close this page.`);

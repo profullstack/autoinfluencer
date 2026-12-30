@@ -546,6 +546,7 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
       networks: z.array(z.enum(LINK_NETWORKS)).min(1).optional().describe('Default: every network your computer can post to'),
       per_day: z.number().int().min(1).max(48).optional().describe('Links a day, each posted to every network. Default 10'),
       mine: z.boolean().optional().describe('True when the links are the person\'s own sites: every post then says so. Ask if you do not know'),
+      use_ai: z.boolean().optional().describe('false: post each page\'s own title and description, word for word and free. Default true: written on c0mpute, which can get facts wrong'),
       repeat: z.boolean().optional().describe('Also post links that were posted before'),
       confirm: z.boolean().optional(),
     }, async (args, ctx) => {
@@ -554,7 +555,7 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
       return autopilot.start(ctx, args);
     }, { annotations: { destructiveHint: true, openWorldHint: true } }),
     T('autopilot_status', 'Autopilot status', 'How far the list is: posted, waiting and failed links, the next post and when it finishes, with every post and its text.', { id: z.string().optional().describe('Default: the newest run'), limit: z.number().int().min(0).max(2000).optional() }, async (args, ctx) => autopilot.status(ctx, args), RO),
-    T('autopilot_control', 'Pause, resume, stop or retry autopilot', 'pause holds every post; resume continues at the same pace; stop ends the run and turns posts not sent yet into drafts; retry tries failed links and posts again; rewrite writes every post not handed over yet again (with mine: true or false to change whose sites they are).', { id: z.string().optional().describe('Default: the newest run'), action: z.enum(['pause', 'resume', 'stop', 'retry', 'rewrite']), mine: z.boolean().optional() }, async (args, ctx) => autopilot.control(ctx, args)),
+    T('autopilot_control', 'Pause, resume, stop or retry autopilot', 'pause holds every post; resume continues at the same pace; stop ends the run and turns posts not sent yet into drafts; retry tries failed links and posts again; rewrite writes every post not handed over yet again (mine and use_ai change how).', { id: z.string().optional().describe('Default: the newest run'), action: z.enum(['pause', 'resume', 'stop', 'retry', 'rewrite']), mine: z.boolean().optional(), use_ai: z.boolean().optional() }, async (args, ctx) => autopilot.control(ctx, args)),
 
     // ---- social
     T('social_schedule', 'Schedule posts', 'Schedule posts (or save drafts) for any network. At the set time your desktop environment publishes them in a real browser through the W3BS desktop layer. Free.', {

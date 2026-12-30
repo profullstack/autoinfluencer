@@ -160,7 +160,7 @@ export function notOpenYet({ title = '', description = '', text = '' }) {
 }
 
 /** A page that is only a sign-in screen: a visitor would see nothing. */
-export const loginOnly = ({ title = '' }) => /^\s*(sign|log) ?in\b|\bstaff only\b/i.test(title);
+export const loginOnly = ({ title = '' }) => /^\s*(sign|log) ?in\b|\bstaff only\b|\bwelcome to .*webmail\b/i.test(title);
 
 // Posts must not pass a page off as a stranger's find, or claim to have used it.
 const PRETENDS = /\b(?:I|we)(?:['’]ve| have)?\s+(?:just\s+|recently\s+)?(?:found|came across|come across|discovered|stumbled|tried|tested|used|use|been using|love)\b/i;

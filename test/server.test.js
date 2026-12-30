@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { request } from 'node:http';
 import { serve } from '../src/server.js';
 import { createTools } from '../src/tools.js';
 import { examplePersona } from '../src/persona.js';
@@ -72,4 +73,66 @@ test('authenticate and gate hooks guard /api and /mcp', async () => {
     const gated = await mcp(base, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'draft', arguments: {} } }, { authorization: 'Bearer good' });
     assert.equal(gated.status, 402);
   });
+});
+
+// fetch() will not send Host or Sec-Fetch-Site, so speak plain HTTP.
+const raw = (base, path, { method = 'GET', headers = {}, body } = {}) =>
+  new Promise((resolve, reject) => {
+    const req = request(base + path, { method, headers }, (res) => {
+      let text = '';
+      res.on('data', (c) => (text += c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+
+test('the unauthenticated local server refuses web pages and rebound hosts', async () => {
+  let ran = 0;
+  const tools = [{ name: 'publish_due', title: 't', description: 'd', input: {}, handler: async () => ({ ran: ++ran }) }];
+  await withServer({ local: true, tools }, async (base) => {
+    const { host, port } = new URL(base);
+    const foreign = [
+      { origin: 'https://evil.example' },
+      { origin: 'null' },
+      { origin: 'http://localhost:1' },
+      { 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+      { host: 'evil.example' },
+      { host: `evil.example:${port}`, origin: `http://evil.example:${port}` },
+      { host: `127.0.0.1.evil.example:${port}` },
+      { host: 'evil.example@127.0.0.1' },
+    ];
+    for (const headers of foreign) {
+      for (const [method, path] of [['OPTIONS', '/api/publish_due'], ['GET', '/api/publish_due'], ['POST', '/api/publish_due'], ['POST', '/mcp'], ['GET', '/openapi.json']]) {
+        const r = await raw(base, path, { method, headers, body: method === 'POST' ? '{}' : undefined });
+        assert.equal(r.status, 403, `${method} ${path} ${JSON.stringify(headers)}`);
+        assert.equal(r.headers['access-control-allow-origin'], undefined);
+      }
+    }
+    assert.equal(ran, 0);
+
+    for (const headers of [{}, { origin: base }, { host: `localhost:${port}` }, { host: `[::1]:${port}` }, { host, 'sec-fetch-site': 'none' }]) {
+      const r = await raw(base, '/api/publish_due', { method: 'POST', headers, body: '{}' });
+      assert.equal(r.status, 200, JSON.stringify(headers));
+      assert.equal(r.headers['access-control-allow-origin'], undefined);
+    }
+  });
+});
+
+test('allowedHosts and cors open the local server on purpose; hosted servers keep CORS', async () => {
+  await withServer({ local: true, allowedHosts: ['Box.tunnel.example'], cors: 'https://ui.example' }, async (base) => {
+    assert.equal((await raw(base, '/health', { headers: { host: 'box.tunnel.example' } })).status, 200);
+    const ui = await raw(base, '/health', { headers: { origin: 'https://ui.example', 'sec-fetch-site': 'cross-site' } });
+    assert.equal(ui.status, 200);
+    assert.equal(ui.headers['access-control-allow-origin'], 'https://ui.example');
+    assert.equal((await raw(base, '/health', { headers: { origin: 'https://evil.example' } })).status, 403);
+  });
+  for (const opts of [{ local: false }, { local: true, authenticate: async () => ({}) }]) {
+    await withServer(opts, async (base) => {
+      const r = await raw(base, '/api/platforms', { headers: { origin: 'https://chatgpt.com', host: 'app.example' } });
+      assert.equal(r.status, 200);
+      assert.equal(r.headers['access-control-allow-origin'], '*');
+    });
+  }
 });

@@ -179,6 +179,11 @@ http.createServer(createHandler({ local: false, authenticate, gate }));
 `createHandler` hooks: `authenticate(req)` returns a context or null (401); `gate(req, res, { tool })`
 returns false after writing its own response (for example an x402 `402 Payment Required`).
 
+`autoinfluencer serve` (and `createHandler` with the local tools and no `authenticate`) has no sign-in, so
+it refuses web pages: a foreign `Origin` or an unknown `Host` gets 403 and no CORS header is sent. Loopback
+names and IP addresses are accepted; add others with `--allow-host name` (`allowedHosts`), and let one web
+origin in with the `cors` option.
+
 ## Environment
 
 | Variable | Purpose |

@@ -1,7 +1,7 @@
 {
   "name": "autoinfluencer-desktop",
   "productName": "autoinfluencer",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "autoinfluencer desktop: the hosted app, the CLI and a local MCP server in one install.",
   "author": {

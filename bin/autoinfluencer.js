@@ -47,7 +47,9 @@ Platform: sites, blog, forms, bookings, shop, social, ads, reels, desktops, plan
 
 Surfaces
   mcp                                 MCP server over stdio
-  serve [--port 8787] [--host 127.0.0.1]   HTTP API + /mcp + /openapi.json
+  serve [--port 8787] [--host 127.0.0.1] [--allow-host name,...]
+                                      HTTP API + /mcp + /openapi.json, no sign-in; --allow-host
+                                      accepts requests for another host name (a tunnel)
   platforms                           network rules
 
 Options: --persona <file>  --json  --brief  -p/--platforms a,b  -h/--help  -v/--version
@@ -82,6 +84,7 @@ const { values: o, positionals } = parseArgs({
     limit: { type: 'string' },
     port: { type: 'string' },
     host: { type: 'string' },
+    'allow-host': { type: 'string' },
     remote: { type: 'boolean', short: 'r' },
     url: { type: 'string' },
     site: { type: 'string' },
@@ -247,8 +250,10 @@ async function main() {
       const { serve } = await import('../src/server.js');
       const port = num(o.port) ?? 8787;
       const host = o.host ?? '127.0.0.1';
-      await serve({ port, host, local: true });
-      return process.stderr.write(`autoinfluencer listening on http://${host}:${port}  (/mcp, /api/<tool>, /openapi.json)\n`);
+      const allowedHosts = String(o['allow-host'] ?? '').split(',').map((h) => h.trim()).filter(Boolean);
+      await serve({ port, host, local: true, allowedHosts });
+      process.stderr.write(`autoinfluencer listening on http://${host}:${port}  (/mcp, /api/<tool>, /openapi.json)\n`);
+      return process.stderr.write('warning: no authentication: anyone who can reach this address can read the persona, queue posts and publish\n');
     }
     default:
       throw new Error(`unknown command "${cmd}" (try --help)`);

@@ -1,7 +1,7 @@
 {
   "name": "autoinfluencer-desktop",
   "productName": "autoinfluencer",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "description": "autoinfluencer desktop: the hosted app, the CLI and a local MCP server in one install.",
   "author": {
@@ -16,7 +16,7 @@
     "dist": "electron-builder --publish never"
   },
   "dependencies": {
-    "@profullstack/autoinfluencer": "^0.3.0"
+    "@profullstack/autoinfluencer": "^0.4.0"
   },
   "devDependencies": {
     "electron": "^33.2.1",

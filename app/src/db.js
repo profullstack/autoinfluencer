@@ -112,6 +112,7 @@ export function openDb(path) {
 
   const api = {
     raw,
+    tx,
     accountById: (id) => get('select * from accounts where id = ?', id) ?? null,
     accountBySub: (sub) => get('select * from accounts where coinpay_sub = ?', sub) ?? null,
 

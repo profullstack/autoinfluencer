@@ -47,20 +47,52 @@
 
     <section id="app" class="workspace" hidden>
       <nav class="side" aria-label="Workspace">
-        <button data-panel="write" aria-current="page">Write posts</button>
-        <button data-panel="sites">Sites</button>
-        <button data-panel="blog">Blog</button>
-        <button data-panel="inbox">Inbox</button>
-        <button data-panel="shop">Shop</button>
-        <button data-panel="social">Social</button>
-        <button data-panel="ads">Ads &amp; reels</button>
-        <button data-panel="desktops">Desktops</button>
+        <button data-panel="autopilot" aria-current="page">Autopilot</button>
+        <button data-panel="desktops">Computers</button>
         <button data-panel="plan">Plan &amp; team</button>
+        <details class="more" id="more-tools">
+          <summary>More tools</summary>
+          <button data-panel="compose">Write one post</button>
+          <button data-panel="social">Scheduled posts</button>
+          <button data-panel="ads">Ads &amp; reels</button>
+          <button data-panel="sites">Sites</button>
+          <button data-panel="blog">Blog</button>
+          <button data-panel="inbox">Inbox</button>
+          <button data-panel="shop">Shop</button>
+        </details>
         <p class="small side-bal" id="side-balance"></p>
       </nav>
 
       <div class="panels">
-        <section data-panel-body="write">
+        <section data-panel-body="autopilot">
+          <form class="card auto" id="auto-form">
+            <h2>Paste your links. The rest is automatic.</h2>
+            <p class="small">We read every page, write a post for each network, and publish them one after another.</p>
+            <label class="sr" for="auto-urls">Links</label>
+            <textarea id="auto-urls" name="urls" rows="9" spellcheck="false" autocapitalize="off" placeholder="https://yoursite.com/first-page
+https://yoursite.com/second-page
+Paste as many as you like, in any format"></textarea>
+            <div class="auto-opts">
+              <fieldset><legend>Post on</legend><div id="auto-nets" class="chips"></div></fieldset>
+              <label>Speed <select name="per_day"><option value="3">3 links a day</option><option value="5">5 links a day</option><option value="10" selected>10 links a day</option><option value="24">24 links a day</option></select></label>
+            </div>
+            <p id="auto-sum" class="auto-sum" aria-live="polite"></p>
+            <button class="btn primary big" id="auto-go" disabled>Start autopilot</button>
+            <p class="status" id="auto-status" role="status" aria-live="polite"></p>
+          </form>
+          <div class="notice" id="auto-computer" hidden></div>
+          <div class="card" id="auto-run" hidden>
+            <div class="panel-head">
+              <h2 id="auto-title"></h2>
+              <div class="actions" id="auto-acts"></div>
+            </div>
+            <progress id="auto-bar" max="1" value="0"></progress>
+            <p id="auto-line" class="small"></p>
+            <div id="auto-list" class="list"></div>
+          </div>
+        </section>
+
+        <section data-panel-body="compose" hidden>
           <div class="grid">
             <form id="persona" class="card">
               <h2>Persona</h2>
@@ -305,6 +337,7 @@
                   <button role="tab" data-os="unix" aria-selected="true">Linux / macOS</button>
                   <button role="tab" data-os="win">Windows</button>
                   <button role="tab" data-os="app">Desktop app</button>
+                  <button role="tab" data-os="myna">I use myna</button>
                 </div>
                 <div id="wizard-cmds" class="cmds"><p class="small">Name the computer first.</p></div>
                 <p class="small">The token is shown once. It lets that computer work for your account; remove the computer here to revoke it.</p>

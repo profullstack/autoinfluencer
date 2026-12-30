@@ -84,6 +84,11 @@ async function boot() {
   }
   me = r.data;
   $('#app').hidden = false;
+  // Signed in, the page is the workspace; the header's Agents and the plan panel's Agency links open these.
+  for (const id of ['agents', 'agency']) {
+    $(`#${id}`).hidden = true;
+    for (const a of $$(`a[href="#${id}"]`)) a.addEventListener('click', () => ($(`#${id}`).hidden = false));
+  }
   $('#who').innerHTML = `${esc(me.user.name || me.user.email || 'signed in')} · <a href="#" id="logout">sign out</a>`;
   $('#logout').onclick = async (ev) => {
     ev.preventDefault();
@@ -96,7 +101,7 @@ async function boot() {
   $('#schedule [name=platform]').innerHTML = NETWORKS.map((n) => `<option>${n}</option>`).join('');
   await loadSites();
   const want = new URLSearchParams(location.search).get('panel') || location.hash.replace('#', '');
-  show($(`[data-panel="${want}"]`) ? want : 'write');
+  show($(`[data-panel="${want}"]`) ? want : 'autopilot'); // old #write links land here too
 }
 
 function showBalance(d) {
@@ -114,9 +119,12 @@ async function refreshBalance() {
 function show(name) {
   for (const b of $$('[data-panel]')) b.toggleAttribute('aria-current', b.dataset.panel === name);
   for (const s of $$('[data-panel-body]')) s.hidden = s.dataset.panelBody !== name;
-  const load = { sites: renderSites, blog: loadBlog, inbox: loadInbox, shop: loadShop, social: loadSocial, ads: loadAds, desktops: loadDesktops, plan: loadPlan }[name];
+  if ($('#more-tools').contains($(`[data-panel="${name}"]`))) $('#more-tools').open = true;
+  const load = { autopilot: loadAuto, sites: renderSites, blog: loadBlog, inbox: loadInbox, shop: loadShop, social: loadSocial, ads: loadAds, desktops: loadDesktops, plan: loadPlan }[name];
   load?.();
   pollDesktops(name === 'desktops');
+  clearInterval(autoTimer);
+  autoTimer = name === 'autopilot' ? setInterval(loadAuto, 10_000) : null;
   history.replaceState(null, '', `#${name}`);
 }
 for (const b of $$('[data-panel]')) b.onclick = () => show(b.dataset.panel);
@@ -137,6 +145,110 @@ async function loadSites() {
 }
 const pick = (id) => $(`#${id}`).value || undefined;
 for (const sel of $$('.site-pick')) sel.onchange = () => ({ 'blog-site': loadBlog, 'inbox-site': loadInbox, 'shop-site': loadShop, 'ads-site': loadAds })[sel.id]?.();
+
+// ---------------------------------------------------------------- autopilot: paste links, press start
+const LINK_NETS = { bluesky: 'Bluesky', mastodon: 'Mastodon', linkedin: 'LinkedIn', x: 'X', threads: 'Threads', facebook: 'Facebook' };
+let autoTimer = null;
+let autoNets; // what the networks row was last drawn for
+const plural = (n, w) => `${Number(n).toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+/** A quick count while typing; the server reads the list for real. */
+const countLinks = (s) => new Set([...s.matchAll(/https?:\/\/[^\s"'<>|,;]+/gi)].map((m) => m[0]).concat(s.split('\n').map((l) => l.trim()).filter((l) => /^([a-z0-9-]+\.)+[a-z]{2,24}([/?#]\S*)?$/i.test(l)))).size;
+const autoPicked = () => $$('#auto-nets input:checked').map((i) => i.value);
+
+function autoSummary() {
+  const n = countLinks($('#auto-urls').value);
+  const nets = autoPicked();
+  $('#auto-go').disabled = !n || !nets.length;
+  $('#auto-go').textContent = n ? `Start autopilot for ${plural(n, 'link')}` : 'Start autopilot';
+  if (!n) return ($('#auto-sum').textContent = '');
+  if (!nets.length) return ($('#auto-sum').textContent = 'Pick at least one network.');
+  const perDay = Number($('#auto-form').per_day.value);
+  const end = new Date(Date.now() + ((n - 1) / perDay) * 86_400_000);
+  const cost = n * (me?.costs?.generation ?? 5);
+  const have = me?.credits ?? 0;
+  $('#auto-sum').innerHTML = `<b>${plural(n, 'link')}</b>, ${plural(n * nets.length, 'post')}, done about <b>${end.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}</b>. Writing them uses up to ${cost.toLocaleString()} credits; you have ${have.toLocaleString()}.${cost > have ? ` When credits run out, links are still posted, with the page's own title and description. <a href="/pricing">Get credits</a>` : ''}`;
+}
+$('#auto-urls').addEventListener('input', autoSummary);
+$('#auto-form').addEventListener('change', autoSummary);
+
+function drawNets(can) {
+  const key = JSON.stringify(can);
+  if (key === autoNets) return;
+  autoNets = key;
+  const on = can ?? ['bluesky', 'mastodon', 'linkedin'];
+  $('#auto-nets').innerHTML = Object.entries(LINK_NETS)
+    .map(([id, name]) => `<label class="chip"${can && !can.includes(id) ? ' title="Your computer is not signed in to this network"' : ''}><input type="checkbox" value="${id}" ${on.includes(id) ? 'checked' : ''} ${can && !can.includes(id) ? 'disabled' : ''}> ${name}</label>`)
+    .join('');
+  autoSummary();
+}
+
+async function loadAuto() {
+  let r;
+  try {
+    r = await call('autopilot_status', { limit: 300 });
+  } catch (e) {
+    return say('auto-status', e.message, true);
+  }
+  drawNets(r.computer.networks);
+  const box = $('#auto-computer');
+  box.hidden = r.computer.online;
+  if (!r.computer.online) {
+    box.innerHTML = r.computer.added
+      ? '<span><b>Your computer is offline.</b> Posts wait and continue by themselves when it is back.</span> <button class="btn small" type="button">See computers</button>'
+      : '<span><b>One thing to do once:</b> connect the computer that publishes your posts. You can start now; posts go out as soon as it is connected.</span> <button class="btn primary small" type="button">Connect a computer</button>';
+    box.querySelector('button').onclick = () => show('desktops');
+  }
+  const a = r.autopilot;
+  $('#auto-run').hidden = !a;
+  if (!a) return;
+  const { total, posted, waiting, failed } = a.links;
+  $('#auto-title').textContent = `${{ running: 'Running', paused: 'Paused', stopped: 'Stopped', done: 'Finished' }[a.status]}: ${posted} of ${plural(total, 'link')} posted`;
+  $('#auto-bar').max = total;
+  $('#auto-bar').value = posted;
+  const day = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  $('#auto-line').textContent = [
+    a.networks.map((n) => LINK_NETS[n]).join(', '),
+    `${a.per_day} links a day`,
+    a.computer_online && a.next_post_at && `next post ${Date.parse(a.next_post_at) <= Date.now() ? 'now' : day(a.next_post_at)}`,
+    a.computer_online && a.finishes_at && `done about ${day(a.finishes_at).split(',').slice(0, 1)}`,
+    failed && `${plural(failed, 'page')} could not be read`,
+    a.posts.failed && `${plural(a.posts.failed, 'post')} failed`,
+  ].filter(Boolean).join(' · ');
+  const acts = { running: ['pause', 'stop'], paused: ['resume', 'stop'] }[a.status] ?? [];
+  if ((failed || a.posts.failed) && a.status !== 'stopped') acts.unshift('retry');
+  $('#auto-acts').innerHTML = acts.map((x) => `<button class="btn small" data-auto="${x}">${{ pause: 'Pause', resume: 'Resume', stop: 'Stop', retry: 'Try failed ones again' }[x]}</button>`).join('');
+  for (const b of $$('[data-auto]')) {
+    b.onclick = async () => {
+      if (b.dataset.auto === 'stop' && !confirm('Stop for good? Posts not sent yet become drafts.')) return;
+      await act('auto-status', () => call('autopilot_control', { id: a.id, action: b.dataset.auto }));
+      loadAuto();
+    };
+  }
+  const open = new Set($$('#auto-list details[open]').map((d) => d.dataset.url));
+  const state = { scheduled: 'scheduled', queued: 'sending', published: 'posted', failed: 'failed', draft: 'not sent' };
+  $('#auto-list').innerHTML = a.items
+    .map((l) => {
+      const label = `<b>${esc(l.title || l.url)}</b>`;
+      if (!l.posts.length) return row(`${label} <small${l.status === 'failed' ? ' class="bad"' : ''}>${esc({ waiting: l.error ? `trying again: ${l.error}` : 'waiting', writing: 'writing…', failed: l.error, skipped: 'not sent' }[l.status] ?? l.status)}</small>`);
+      return row(`<details data-url="${esc(l.url)}" ${open.has(l.url) ? 'open' : ''}><summary>${label}<br><small>${l.posts.map((p) => `${LINK_NETS[p.platform]} ${state[p.status] ?? p.status}${p.status === 'scheduled' ? ` ${day(p.at)}` : ''}`).join(' · ')}</small></summary>${l.posts.map((p) => `<p class="small"><b>${LINK_NETS[p.platform]}</b>${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener">view</a>` : ''}${p.error && p.status === 'failed' ? ` · <span class="bad">${esc(p.error)}</span>` : ''}</p><pre>${esc(p.text)}</pre>`).join('')}</details>`);
+    })
+    .join('') + (total > a.items.length ? `<p class="small">and ${plural(total - a.items.length, 'more link')}</p>` : '');
+}
+
+$('#auto-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  $('#auto-go').disabled = true;
+  const r = await act('auto-status', () => call('autopilot_start', { urls: f.urls.value, networks: autoPicked(), per_day: Number(f.per_day.value), confirm: true }), 'Starting…');
+  if (r) {
+    f.urls.value = '';
+    say('auto-status', `Started with ${plural(r.added, 'link')}.${r.already_sent ? ` ${plural(r.already_sent, 'link')} skipped: already sent before.` : ''} You can close this page.`);
+    await loadAuto();
+    refreshBalance();
+    $('#auto-run').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  autoSummary();
+});
 
 // ---------------------------------------------------------------- sites
 function renderSites() {
@@ -401,6 +513,10 @@ const COMMANDS = {
     ['Download the autoinfluencer desktop app', 'https://github.com/profullstack/autoinfluencer/releases/latest'],
     ['Copy this token, then in the app choose Agents → Connect this computer', t],
   ],
+  myna: (t) => [
+    ['Check myna is signed in to your networks', 'myna accounts'],
+    ['Connect this computer (keep it running). Posts go through myna: no browser, nothing to approve', `npx -y @profullstack/autoinfluencer@latest desktop connect --via myna --token ${t}`],
+  ],
 };
 
 function copyBtn(text) {
@@ -479,6 +595,7 @@ $('#desktop-new').addEventListener('submit', async (e) => {
 
 function health(d) {
   const i = d.info ?? {};
+  if (i.via === 'myna' && d.last_seen) return [d.online ? ['ok', 'Connected'] : ['bad', `Offline since ${when(d.last_seen)}: start the connector again`], ['ok', `Posts through myna: ${(i.networks ?? []).join(', ')}`]];
   if (!d.last_seen) return [['warn', 'Not connected yet: run the connect command on that computer']];
   const out = [];
   out.push(d.online ? ['ok', 'Connected'] : ['bad', `Offline since ${when(d.last_seen)}: start the connector again`]);
@@ -524,7 +641,7 @@ ${jobs.length ? `<details><summary class="small">Recent jobs</summary><ul class=
   if (wizard) {
     const mine = d.desktops.find((x) => x.id === wizard.id);
     if (mine?.online) {
-      const ok = mine.info?.broker && mine.info?.browser;
+      const ok = mine.info?.via === 'myna' || (mine.info?.broker && mine.info?.browser);
       $('#wizard-status').className = ok ? 'connected' : 'partial';
       $('#wizard-status').innerHTML = ok
         ? `<span class="dot on"></span> <b>${esc(mine.name)} is connected.</b> Scheduled posts will publish from it.`

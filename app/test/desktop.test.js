@@ -135,6 +135,7 @@ test('the TUI and `autoinfluencer tools` see every platform tool, grouped by fea
     assert.ok(groups['Desktop environments'].includes('app_capture'));
     assert.ok(groups['Social schedule'].includes('social_publish_now'));
     assert.ok(groups['Write posts'].includes('draft'));
+    assert.ok(groups.Autopilot.includes('autopilot_start'));
     assert.equal(groups.Other, undefined);
   } finally {
     app.server.close();

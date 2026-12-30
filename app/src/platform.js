@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { COSTS, PLANS, PAID_PLANS, TOPUPS, creditsIn, planFor, pricing } from './plans.js';
 import { AD_FORMATS, adSvg, brandOf, extractBrand, slugify, templateCopy } from './render.js';
 import { HttpError, newId } from './util.js';
+import { LINK_NETWORKS, createAutopilot } from './autopilot.js';
 
 export const DESKTOP_TOKEN_PREFIX = 'dk_';
 const hashToken = (t) => createHash('sha256').update(String(t)).digest('hex');
@@ -31,7 +32,7 @@ export function cleanPath(p) {
   return s;
 }
 
-export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f = globalThis.fetch }) {
+export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f = globalThis.fetch, check }) {
   const c0mputeUrl = (env.C0MPUTE_URL || 'https://c0mpute.com').replace(/\/$/, '');
 
   // ------------------------------------------------------------- helpers
@@ -46,6 +47,7 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
     return id === a.id ? a : db.accountById(id) ?? a;
   };
   const plan = (ctx) => db.planOf(owner(ctx).id);
+  const autopilot = createAutopilot({ db, ai, owner, env, fetch: f, check });
   const site = (ctx, ref) => {
     const o = owner(ctx);
     const s = db.sites(o.id).find((x) => x.slug === ref || x.id === ref) ?? (ref ? null : db.sites(o.id)[0]);
@@ -127,7 +129,7 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
   }
 
   /** The desktop reported back. */
-  function desktopResult(d, { id, ok, result, error, frames }) {
+  function desktopResult(d, { id, ok, result, error, frames, busy }) {
     const job = db.dJob(id);
     if (!job || job.desktop_id !== d.id) throw new HttpError(404, 'no such job for this desktop');
     if (job.status !== 'running') return { ok: true, already: job.status };
@@ -144,13 +146,15 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
       if (!ok) refund(job.account_id, job.charge);
     }
     const done = db.finishDJob(id, { ok: !!ok, result: out, error: ok ? null : String(error ?? 'the desktop returned nothing usable (refunded)').slice(0, 500) });
-    if (job.social_id) db.setSocial(job.social_id, ok ? { status: 'published', result_url: out?.url ?? null, error: null } : { status: 'failed', error: String(error ?? 'failed').slice(0, 500) });
+    if (job.social_id && (ok || !autopilot.postFailed(job.social_id, { busy: busy === true }))) db.setSocial(job.social_id, ok ? { status: 'published', result_url: out?.url ?? null, error: null } : { status: 'failed', error: String(error ?? 'failed').slice(0, 500) });
     return { ok: true, job: { id: done.id, status: done.status } };
   }
 
   // ------------------------------------------------------------- scheduler
   async function tick() {
+    autopilot.pace();
     for (const p of db.dueSocial()) {
+      if (!autopilot.mayPublish(p.id)) continue;
       const d = db.pickDesktop(p.account_id, p.desktop_id);
       if (!d) {
         db.setSocial(p.id, { status: 'needs_desktop', error: 'no desktop environment: add one (desktop_add) and run the connector, then social_publish_now' });
@@ -167,9 +171,11 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
     for (const r of db.pendingReels()) await pollReel(r).catch(() => {});
     db.grantDueCredits();
     db.dropStaleStaging();
+    autopilot.work().catch((e) => console.error('[autopilot]', e)); // slow: never holds up the tick
   }
   let timer;
   const start = () => {
+    autopilot.recover();
     timer = setInterval(() => tick().catch((e) => console.error('[tick]', e)), Number(env.TICK_MS ?? 20000));
     timer.unref?.();
   };
@@ -534,6 +540,21 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
       return { order: db.order(id) };
     }),
 
+    // ---- autopilot
+    T('autopilot_start', 'Autopilot: post a list of links', `Paste any number of links (up to 2,000) and everything after that is automatic: each page is read, a post is written for every network on c0mpute, and the posts go out at a steady pace from your connected computer. Failures are tried again. ${COSTS.generation} credits a link; without credits a link is posted with its page title and description. This publishes without asking again, so get the person's go-ahead: confirm: true.`, {
+      urls: z.union([z.string().max(900_000), z.array(z.string().max(2048)).max(5000)]).describe('The links, in any form: one per line, CSV, Markdown, or an array'),
+      networks: z.array(z.enum(LINK_NETWORKS)).min(1).optional().describe('Default: every network your computer can post to'),
+      per_day: z.number().int().min(1).max(48).optional().describe('Links a day, each posted to every network. Default 10'),
+      repeat: z.boolean().optional().describe('Also post links that were posted before'),
+      confirm: z.boolean().optional(),
+    }, async (args, ctx) => {
+      need(ctx);
+      confirmed(args, 'autopilot_start publishes a post for every link');
+      return autopilot.start(ctx, args);
+    }, { annotations: { destructiveHint: true, openWorldHint: true } }),
+    T('autopilot_status', 'Autopilot status', 'How far the list is: posted, waiting and failed links, the next post and when it finishes, with every post and its text.', { id: z.string().optional().describe('Default: the newest run'), limit: z.number().int().min(0).max(2000).optional() }, async (args, ctx) => autopilot.status(ctx, args), RO),
+    T('autopilot_control', 'Pause, resume, stop or retry autopilot', 'pause holds every post; resume continues at the same pace; stop ends the run and turns posts not sent yet into drafts; retry tries failed links and posts again.', { id: z.string().optional().describe('Default: the newest run'), action: z.enum(['pause', 'resume', 'stop', 'retry']) }, async (args, ctx) => autopilot.control(ctx, args)),
+
     // ---- social
     T('social_schedule', 'Schedule posts', 'Schedule posts (or save drafts) for any network. At the set time your desktop environment publishes them in a real browser through the W3BS desktop layer. Free.', {
       posts: z.array(z.object({ platform: z.enum(NETWORKS), text: z.string().min(1).max(40_000), at: z.string().optional().describe('ISO time; default now + 5 minutes'), title: z.string().max(300).optional(), link: z.string().max(2048).optional(), subreddit: z.string().max(60).optional() })).min(1).max(100),
@@ -667,5 +688,5 @@ export function createPlatform({ db, ai, publicUrl, env = process.env, fetch: f 
     }, { cost: () => COSTS.app_capture }),
   ];
 
-  return { tools, tick, start, stop, desktopResult, readBrand, refund, siteUrl, hashToken, adUrls, c0mpute, notify };
+  return { autopilot, tools, tick, start, stop, desktopResult, readBrand, refund, siteUrl, hashToken, adUrls, c0mpute, notify };
 }

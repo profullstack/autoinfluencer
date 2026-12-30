@@ -16,6 +16,12 @@ Persona
   init [--force]                      write a starter persona to ~/.autoinfluencer/persona.json
   persona                             print the saved persona
 
+Autopilot: paste links, everything after that is automatic (hosted app, after login)
+  autopilot <file|-> [--yes] [-p bluesky,linkedin] [--per-day 10]
+                                      read every link, write the posts, publish them at a steady pace
+  autopilot                           how far it is
+  autopilot pause|resume|stop|retry
+
 Write (add --brief to get the prompt instead of calling c0mpute)
   ideas [topic] [--count 10] [--pillar P]
   draft <topic> [-p bluesky,x] [--link URL]
@@ -43,6 +49,7 @@ Platform: sites, blog, forms, bookings, shop, social, ads, reels, desktops, plan
   site deploy <dir> [--site slug] [--yes]  upload a built site as a new live version
   desktop connect --token dk_...      keep this computer connected as a desktop environment
                                       (jobs run through the W3BS desktop layer: w3bs.org/desktop)
+          [--via myna]                post with the accounts signed in to myna instead: no browser
   pricing                             plans, credit costs and top-ups
 
 Surfaces
@@ -85,6 +92,7 @@ const { values: o, positionals } = parseArgs({
     port: { type: 'string' },
     host: { type: 'string' },
     'allow-host': { type: 'string' },
+    via: { type: 'string' },
     remote: { type: 'boolean', short: 'r' },
     url: { type: 'string' },
     site: { type: 'string' },
@@ -208,6 +216,26 @@ async function main() {
       }
       return print(await callRemote(name, args, { onWait: () => process.stderr.write('.') }));
     }
+    case 'autopilot': {
+      const say = (r) => {
+        const a = r.autopilot;
+        if (o.json) return print(r);
+        if (!a) return out('Nothing yet. Start: autoinfluencer autopilot links.txt --yes');
+        out(`${a.status}: ${a.links.posted} of ${a.links.total} links posted, ${a.posts.scheduled} posts scheduled, ${a.links.waiting} links waiting, ${a.links.failed} links and ${a.posts.failed} posts failed`);
+        out(`${a.per_day} links a day on ${a.networks.join(', ')}${a.finishes_at ? `, done about ${a.finishes_at.slice(0, 10)}` : ''}`);
+        if (a.waiting_for) out(`Waiting for ${a.waiting_for}`);
+      };
+      const [what] = rest;
+      if (!what) return say(await callRemote('autopilot_status', { limit: 0 }));
+      if (['pause', 'resume', 'stop', 'retry'].includes(what)) return say(await callRemote('autopilot_control', { action: what }));
+      const urls = what === '-' ? await stdin() : await readFile(what, 'utf8');
+      if (!o.yes) {
+        return out(`${(urls.match(/https?:\/\//g) ?? []).length} links. They will be published on your accounts without asking again: add --yes to start.`);
+      }
+      const r = await callRemote('autopilot_start', { urls, networks: plats, per_day: num(o['per-day']), confirm: true });
+      if (!o.json && r.already_sent) out(`${r.already_sent} links skipped: already sent before`);
+      return say(r);
+    }
     case 'pricing': {
       const p = await (await fetch(`${await appUrl()}/api/v1/pricing`)).json();
       if (o.json) return print(p);
@@ -229,10 +257,12 @@ async function main() {
       return connect({
         url: await appUrl(),
         token: o.token ?? process.env.AUTOINFLUENCER_DESKTOP_TOKEN,
+        via: o.via,
         signal: ac.signal,
         onEvent: (e) => {
           const t = new Date().toISOString().slice(11, 19);
           if (e.type === 'connected') {
+            if (e.info.via === 'myna') return process.stderr.write(`${t} connected as "${e.desktop.name}" · posting through myna to ${e.info.networks.join(', ')}\n`);
             process.stderr.write(`${t} connected as "${e.desktop.name}" · W3BS broker ${e.info.broker ? 'ok' : 'NOT FOUND'} · agent browser ${e.info.browser ? 'ok' : 'not found'}\n`);
             if (!e.info.broker || !e.info.browser) process.stderr.write(`   set it up once:\n   ${SETUP.join('\n   ')}\n`);
           } else if (e.type === 'job') process.stderr.write(`${t} job ${e.job.type} ${e.job.payload?.platform ?? e.job.payload?.url ?? ''}\n`);

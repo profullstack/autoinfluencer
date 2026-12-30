@@ -159,6 +159,9 @@ export function notOpenYet({ title = '', description = '', text = '' }) {
   return /\b(coming soon|waitlist|not open yet)\b/i.test(title) || /\b(join|sign) (up for )?the waitlist\b|^\s*coming soon\b|\bnot open yet\b/i.test(description) || /\b(is|are) not open yet\b|^.{0,120}\bcoming soon\b|\bsign the waitlist\b|\bbe first\b.{0,100}\bwaitlist\b/i.test(text.slice(0, 600));
 }
 
+/** A page that is only a sign-in screen: a visitor would see nothing. */
+export const loginOnly = ({ title = '' }) => /^\s*(sign|log) ?in\b|\bstaff only\b|\bwelcome to .*webmail\b/i.test(title);
+
 // Posts must not pass a page off as a stranger's find, or claim to have used it.
 const PRETENDS = /\b(?:I|we)(?:['’]ve| have)?\s+(?:just\s+|recently\s+)?(?:found|came across|come across|discovered|stumbled|tried|tested|used|use|been using|love)\b/i;
 
@@ -199,6 +202,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
   const { raw } = db;
   raw.exec(SCHEMA);
   if (!raw.prepare('pragma table_info(campaigns)').all().some((c) => c.name === 'mine')) raw.exec('alter table campaigns add column mine integer not null default 0');
+  if (!raw.prepare('pragma table_info(campaigns)').all().some((c) => c.name === 'use_ai')) raw.exec('alter table campaigns add column use_ai integer not null default 1');
   const all = (sql, ...a) => raw.prepare(sql).all(...a);
   const get = (sql, ...a) => raw.prepare(sql).get(...a);
   const run = (sql, ...a) => raw.prepare(sql).run(...a);
@@ -260,7 +264,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
   // -------------------------------------------------------------- writing
   async function write(c, link, page, platforms) {
     const texts = Object.fromEntries(platforms.map((p) => [p, plainPost(p, page, link.url, !!c.mine)]));
-    if (!ai || !(page.description || page.text)) return texts;
+    if (!ai || !c.use_ai || !(page.description || page.text)) return texts;
     const ref = `autopilot:${link.id}:${newId(4)}`;
     const kind = db.spend(c.account_id, ref, COSTS.generation, { free: true, reason: 'autopilot' });
     if (!kind) return texts; // out of credits: the plain posts go out
@@ -316,7 +320,8 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
       run('update campaign_links set status = ?, tries = ?, next_try = ?, error = ? where id = ?', dead ? 'failed' : 'waiting', tries, now() + tries * 10 * 60_000, String(why).slice(0, 300), link.id);
       return;
     }
-    if (notOpenYet(page)) return run("update campaign_links set status = 'skipped', title = ?, error = 'not open yet, so not posted' where id = ?", page.title || null, link.id);
+    const skip = notOpenYet(page) ? 'not open yet, so not posted' : loginOnly(page) ? 'only a sign-in page, so not posted' : null;
+    if (skip) return run("update campaign_links set status = 'skipped', title = ?, error = ? where id = ?", page.title || null, skip, link.id);
     const platforms = J(c.platforms);
     const texts = await write(c, link, page, platforms);
     const cur = campaign(c.id);
@@ -397,7 +402,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
       by.get(p.link_id)?.push({ platform: p.platform, ...(p.status === 'published' && p.later > iso(now()) ? { status: 'sending', at: p.later } : { status: p.status, at: p.later ?? iso(p.at) }), text: p.text, url: p.result_url ?? undefined, error: p.error ?? undefined });
     }
     return {
-      id: c.id, status: c.status, networks: J(c.platforms), per_day: c.per_day, mine: !!c.mine,
+      id: c.id, status: c.status, networks: J(c.platforms), per_day: c.per_day, mine: !!c.mine, use_ai: !!c.use_ai,
       links: { total, posted: linksPosted, waiting, failed: n.failed ?? 0, skipped: n.skipped ?? 0 },
       posts: { published: posts.published ?? 0, sending: posts.sending ?? 0, scheduled: (posts.scheduled ?? 0) + (posts.queued ?? 0), failed: posts.failed ?? 0 },
       computer_online: online,
@@ -415,7 +420,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
     return c;
   };
 
-  function start(ctx, { urls, networks, per_day = 10, repeat = false, mine = false }) {
+  function start(ctx, { urls, networks, per_day = 10, repeat = false, mine = false, use_ai = true }) {
     const o = owner(ctx);
     const found = parseLinks(urls);
     if (!found.length) throw new HttpError(400, 'no links found in that list');
@@ -430,7 +435,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
     if (cannot.length) throw new HttpError(400, `your computer is not signed in to ${cannot.join(', ')}; it can post to ${can.join(', ') || 'nothing yet'}`);
     const id = `ap_${newId(8)}`;
     db.tx(() => {
-      run("insert into campaigns (id, account_id, status, platforms, per_day, next_at, created_at, mine) values (?, ?, 'running', ?, ?, ?, ?, ?)", id, o.id, JSON.stringify(wanted), per_day, now() + 2 * 60_000, now(), mine ? 1 : 0);
+      run("insert into campaigns (id, account_id, status, platforms, per_day, next_at, created_at, mine, use_ai) values (?, ?, 'running', ?, ?, ?, ?, ?, ?)", id, o.id, JSON.stringify(wanted), per_day, now() + 2 * 60_000, now(), mine ? 1 : 0, use_ai ? 1 : 0);
       const add = raw.prepare('insert into campaign_links (id, campaign_id, account_id, pos, url) values (?, ?, ?, ?, ?)');
       fresh.forEach((u, i) => add.run(`al_${newId(8)}`, id, o.id, i, u));
     });
@@ -438,7 +443,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
     return { autopilot: view(campaign(id), { items: 0 }), added: fresh.length, already_sent: known.length };
   }
 
-  function control(ctx, { id, action, mine: own }) {
+  function control(ctx, { id, action, mine: own, use_ai }) {
     const c = theirs(ctx, id);
     if (action === 'pause') {
       if (c.status !== 'running') throw new HttpError(409, `it is ${c.status}`);
@@ -462,6 +467,7 @@ export function createAutopilot({ db, ai, owner, env = process.env, fetch: f = g
       const again = all("select l.id from campaign_links l where l.campaign_id = ? and l.status = 'written' and not exists (select 1 from campaign_posts p join social s on s.id = p.social_id where p.link_id = l.id and s.status != 'scheduled')", c.id);
       db.tx(() => {
         if (own !== undefined) run('update campaigns set mine = ? where id = ?', own ? 1 : 0, c.id);
+        if (use_ai !== undefined) run('update campaigns set use_ai = ? where id = ?', use_ai ? 1 : 0, c.id);
         let first = c.next_at;
         for (const { id: lid } of again) {
           first = Math.min(first, get('select min(s.at) as at from social s join campaign_posts p on p.social_id = s.id where p.link_id = ?', lid).at);

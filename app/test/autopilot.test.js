@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { graphemes, getPlatform } from '@profullstack/autoinfluencer';
 import { openDb } from '../src/db.js';
 import { createPlatform } from '../src/platform.js';
-import { cleanBody, compose, notOpenYet, parseLinks, plainPost, readPage } from '../src/autopilot.js';
+import { cleanBody, compose, loginOnly, notOpenYet, parseLinks, plainPost, readPage } from '../src/autopilot.js';
 import { mynaNetworks, publishMyna } from '../../src/desktop-connector.js';
 
 const HOUR = 3_600_000;
@@ -264,4 +264,18 @@ test('own sites are always named as such, pages not open yet are skipped, rewrit
   } finally {
     mock.timers.reset();
   }
+});
+
+test('page text only: no model, no credits, and sign-in pages are skipped', async () => {
+  assert.equal(loginOnly({ title: 'Sign in · Some AI' }), true);
+  assert.equal(loginOnly({ title: 'Signing documents online' }), false);
+  const ai = { generateObject: async () => assert.fail('the model was called') };
+  const r = rig({ ai, credits: 100, page: async (url) => new Response(`<title>${url.endsWith('2') ? 'Log in' : 'Invoices'}</title><meta name="description" content="Sorts invoices.">`, { headers: { 'content-type': 'text/html' } }) });
+  await r.call('autopilot_start', { urls: 'https://a.example/1 https://a.example/2', networks: ['bluesky'], mine: true, use_ai: false, confirm: true });
+  await r.platform.autopilot.work();
+  const a = (await r.call('autopilot_status')).autopilot;
+  assert.deepEqual(a.items.flatMap((l) => l.posts.map((p) => p.text)), ['Invoices\n\nSorts invoices.\n\nMy site: https://a.example/1']);
+  assert.equal(a.links.skipped, 1);
+  const b = r.db.balance(r.ctx.account.id);
+  assert.deepEqual([b.credits, b.free_left], [100, 3]);
 });

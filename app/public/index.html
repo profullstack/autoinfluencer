@@ -67,7 +67,7 @@
         <section data-panel-body="autopilot">
           <form class="card auto" id="auto-form">
             <h2>Paste your links. The rest is automatic.</h2>
-            <p class="small">We read every page, write a post for each network, and publish them one after another.</p>
+            <p class="small">We read every page, make a post for each network, and publish them one after another.</p>
             <label class="sr" for="auto-urls">Links</label>
             <textarea id="auto-urls" name="urls" rows="9" spellcheck="false" autocapitalize="off" placeholder="https://yoursite.com/first-page
 https://yoursite.com/second-page
@@ -77,6 +77,7 @@ Paste as many as you like, in any format"></textarea>
               <label>Speed <select name="per_day"><option value="3">3 links a day</option><option value="5">5 links a day</option><option value="10" selected>10 links a day</option><option value="24">24 links a day</option></select></label>
             </div>
             <label class="row auto-mine"><input type="checkbox" name="mine" checked> These are my own sites (every post says so)</label>
+            <label class="row auto-ai"><input type="checkbox" name="use_ai"> Let AI write the posts (it can get facts wrong). Off: each page's own title and description</label>
             <p id="auto-sum" class="auto-sum" aria-live="polite"></p>
             <button class="btn primary big" id="auto-go" disabled>Start autopilot</button>
             <p class="status" id="auto-status" role="status" aria-live="polite"></p>

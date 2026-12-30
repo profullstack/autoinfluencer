@@ -166,7 +166,7 @@ function autoSummary() {
   const end = new Date(Date.now() + ((n - 1) / perDay) * 86_400_000);
   const cost = n * (me?.costs?.generation ?? 5);
   const have = me?.credits ?? 0;
-  $('#auto-sum').innerHTML = `<b>${plural(n, 'link')}</b>, ${plural(n * nets.length, 'post')}, done about <b>${end.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}</b>. Writing them uses up to ${cost.toLocaleString()} credits; you have ${have.toLocaleString()}.${cost > have ? ` When credits run out, links are still posted, with the page's own title and description. <a href="/pricing">Get credits</a>` : ''}`;
+  $('#auto-sum').innerHTML = `<b>${plural(n, 'link')}</b>, ${plural(n * nets.length, 'post')}, done about <b>${end.toLocaleDateString(undefined, { month: 'long', day: 'numeric' })}</b>.${!$('#auto-form').use_ai.checked ? ' Free: no credits used.' : ` Writing them uses up to ${cost.toLocaleString()} credits; you have ${have.toLocaleString()}.${cost > have ? ` When credits run out, links are still posted, with the page's own title and description. <a href="/pricing">Get credits</a>` : ''}`}`;
 }
 $('#auto-urls').addEventListener('input', autoSummary);
 $('#auto-form').addEventListener('change', autoSummary);
@@ -212,7 +212,7 @@ async function loadAuto() {
     a.computer_online && a.next_post_at && `next post ${Date.parse(a.next_post_at) <= Date.now() ? 'now' : day(a.next_post_at)}`,
     a.computer_online && a.finishes_at && `done about ${day(a.finishes_at).split(',').slice(0, 1)}`,
     a.posts.sending && `${plural(a.posts.sending, 'post')} in the myna queue`,
-    skipped && a.status !== 'stopped' && `${plural(skipped, 'link')} skipped: not open yet`,
+    skipped && a.status !== 'stopped' && `${plural(skipped, 'link')} skipped`,
     failed && `${plural(failed, 'page')} could not be read`,
     a.posts.failed && `${plural(a.posts.failed, 'post')} failed`,
   ].filter(Boolean).join(' · ');
@@ -241,7 +241,7 @@ $('#auto-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   $('#auto-go').disabled = true;
-  const r = await act('auto-status', () => call('autopilot_start', { urls: f.urls.value, networks: autoPicked(), per_day: Number(f.per_day.value), mine: f.mine.checked, confirm: true }), 'Starting…');
+  const r = await act('auto-status', () => call('autopilot_start', { urls: f.urls.value, networks: autoPicked(), per_day: Number(f.per_day.value), mine: f.mine.checked, use_ai: f.use_ai.checked, confirm: true }), 'Starting…');
   if (r) {
     f.urls.value = '';
     say('auto-status', `Started with ${plural(r.added, 'link')}.${r.already_sent ? ` ${plural(r.already_sent, 'link')} skipped: already sent before.` : ''} You can close this page.`);

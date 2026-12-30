@@ -124,7 +124,10 @@ export interface HandlerOptions {
   tools?: Tool[];
   local?: boolean;
   baseUrl?: string;
+  /** Access-Control-Allow-Origin. Default '*', or none for the local tools without authenticate. */
   cors?: string;
+  /** Extra Host names accepted by the local tools without authenticate (loopback and IPs always are). */
+  allowedHosts?: string[];
   info?: Record<string, unknown>;
   authenticate?: (req: IncomingMessage) => Promise<any>;
   unauthorized?: (req: IncomingMessage, res: ServerResponse) => unknown;

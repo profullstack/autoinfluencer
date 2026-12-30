@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { createTools, inputJsonSchema } from './tools.js';
 import { handleMcpHttp, VERSION } from './mcp.js';
 
@@ -13,15 +14,25 @@ import { handleMcpHttp, VERSION } from './mcp.js';
  * Hooks let a host add auth and payment without forking:
  *   authenticate(req) -> ctx | null      throw or return null to send 401
  *   gate(req, res, { tool, ctx }) -> bool  return false after writing a response (e.g. 402)
+ *
+ * With the local tools (persona file, queue, publishing) and no authenticate hook, web pages are
+ * kept out: no wildcard CORS, and requests with a foreign Origin or Host get 403. `allowedHosts`
+ * adds host names (a tunnel, a LAN name); an explicit `cors` origin lets that origin call in.
  */
 export function createHandler(opts = {}) {
   const tools = opts.tools ?? createTools(opts);
   const byName = new Map(tools.map((t) => [t.name, t]));
   const baseUrl = opts.baseUrl;
+  const guarded = (opts.local ?? !opts.tools) && !opts.authenticate;
+  const allowedHosts = new Set((opts.allowedHosts ?? []).map((h) => h.toLowerCase()));
 
   return async function handler(req, res) {
+    if (guarded) {
+      const refused = refuse(req, allowedHosts, opts.cors);
+      if (refused) return json(res, 403, { error: refused });
+    }
     const url = new URL(req.url, `http://${req.headers.host ?? 'localhost'}`);
-    cors(res, opts.cors);
+    if (!guarded || opts.cors) cors(res, opts.cors);
     if (req.method === 'OPTIONS') return end(res, 204);
     try {
       if (url.pathname === '/health') return json(res, 200, { ok: true, version: VERSION });
@@ -83,7 +94,8 @@ export function createHandler(opts = {}) {
 }
 
 export function serve({ port = 8787, host = '127.0.0.1', ...opts } = {}) {
-  const server = createServer(createHandler(opts));
+  const allowedHosts = [...(opts.allowedHosts ?? []), host];
+  const server = createServer(createHandler({ ...opts, allowedHosts }));
   return new Promise((resolve) => server.listen(port, host, () => resolve(server)));
 }
 
@@ -116,6 +128,32 @@ export function openapi(tools, serverUrl, info = {}) {
 
 function proto(req) {
   return req.headers['x-forwarded-proto']?.split(',')[0] ?? (req.socket?.encrypted ? 'https' : 'http');
+}
+
+/**
+ * Why a request to the unauthenticated local server is refused, or null.
+ * The Host check stops DNS rebinding: that needs a name the attacker controls, so loopback names
+ * and IP literals are safe. Clients that are not browsers send neither Origin nor Sec-Fetch-Site.
+ */
+function refuse(req, allowedHosts, corsOrigin) {
+  const name = hostname(req.headers.host);
+  if (!name || !(name === 'localhost' || isIP(name) || allowedHosts.has(name))) {
+    return 'host not allowed (start with --allow-host <name> to accept it)';
+  }
+  if (corsOrigin === '*') return null;
+  const { origin } = req.headers;
+  if (origin !== undefined) {
+    const same = /^https?:\/\//.test(origin) && origin.replace(/^https?:\/\//, '').toLowerCase() === req.headers.host.toLowerCase();
+    return same || origin === corsOrigin ? null : 'cross-origin request refused';
+  }
+  const site = req.headers['sec-fetch-site'];
+  return !site || site === 'same-origin' || site === 'none' ? null : 'cross-origin request refused';
+}
+
+/** Host header without the port; IPv6 without brackets. */
+function hostname(host) {
+  const m = /^(?:\[([0-9a-f:.]+)\]|([^\s:/?#@[\]\\]+))(?::\d+)?$/i.exec(host ?? '');
+  return m ? (m[1] ?? m[2]).toLowerCase() : null;
 }
 
 function cors(res, origin = '*') {

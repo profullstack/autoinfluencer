@@ -11,8 +11,9 @@ then Create):
 The tools (`ideas`, `draft`, `repurpose`, `reply`, `calendar`, `lint`, `platforms`, `persona_template`)
 then show up in any chat. Read-only tools are marked so ChatGPT will not ask to confirm them.
 
-To use your own machine instead, run `npx -y @profullstack/autoinfluencer serve --host 0.0.0.0` behind
-an HTTPS tunnel and point the connector at `<tunnel>/mcp`.
+To use your own machine instead, run `npx -y @profullstack/autoinfluencer serve --allow-host <tunnel host name>`
+behind an HTTPS tunnel and point the connector at `<tunnel>/mcp`. The local server has no sign-in: anyone
+who knows the tunnel address can use every tool, publishing included, so put access control on the tunnel.
 
 ## Custom GPT (Actions)
 
